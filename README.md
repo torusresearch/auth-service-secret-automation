@@ -4,7 +4,7 @@ This Node.js application generates Apple Sign-in client secrets (JWT tokens), en
 
 ## What it does
 
-1. **Interactive CLI** - Prompts you for all required configuration through an easy-to-use interface
+1. **Config-driven or interactive** - Rotate one environment per run from a YAML/JSON file, or answer prompts one value at a time
 2. **Generates Apple JWT tokens** for MAIN and/or FLASK applications using their respective Apple credentials
 3. **Encrypts tokens** using AWS KMS with your specified alias
 4. **Stores encrypted tokens** in AWS Secrets Manager as key-value pairs
@@ -31,7 +31,79 @@ bash install-package.sh
 
 ## Usage
 
-Run the interactive tool:
+### Config mode (recommended)
+
+Rotate the `{env} x {app}` pairs of **one environment** per run, with no prompts for individual
+values. Run the environments one at a time, in order: dev, then uat, then prd, using that
+environment's AWS credentials for each run. Config mode refuses to run without `--env`.
+
+**1. Create your config** — copy the example and fill in the values from the
+*MetaMask Seedless OAuth Config* sheet (one tab per env + app):
+
+```bash
+cp apple-rotation.config.example.yaml apple-rotation.config.yaml
+```
+
+```yaml
+defaults:
+  teamId: "XXXXXXXXXX"        # merged into every target; a target can override it
+
+targets:                      # all envs live in one file; each run picks one with --env
+  - env: dev                  # dev | uat | prd
+    app: main                 # main | flask
+    clientId: io.metamask.appleloginclient.<env>
+    keyId: "XXXXXXXXXX"
+    keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
+```
+
+Quote `teamId` and `keyId`: an unquoted all-digit value is read by YAML as a number and rejected.
+A JSON file with the same shape works too — pass it with the same `--config` flag.
+
+**2. Drop the `.p8` signing keys** (from 1Password) wherever `keyPath` points. Paths are
+resolved relative to the config file, not your shell's cwd; `~` is expanded. The default
+`./keys/` directory and all `*.p8` files are gitignored. You only need the key files of the
+environment you are rotating in that run.
+
+**3. Rotate one environment at a time**, in order dev, then uat, then prd. For each one, set
+that environment's AWS credentials, dry run, then rotate:
+
+```bash
+node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev --dry-run
+node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev
+
+# then switch AWS credentials and repeat for uat, then prd
+```
+
+| Flag | Effect |
+|---|---|
+| `-c, --config <file>` | YAML or JSON config listing the targets |
+| `--env <env>` | **Required in config mode.** The environment to rotate (`dev`, `uat`, `prd`) |
+| `--app <app>` | Only rotate targets for this app (`main`, `flask`) |
+| `--dry-run` | Sign and inspect the JWTs and check read access to the KMS alias and secret (`kms:DescribeKey`, `secretsmanager:DescribeSecret`); encrypt and write nothing |
+| `-y, --yes` | Skip the confirmation prompt (unattended runs) |
+| `-h, --help` | Show usage |
+
+```bash
+# a single pair
+node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env prd --app flask
+
+# shorthand for the default config file; --env is still required
+npm run rotate:apple -- --env dev
+```
+
+The config structure is validated up front for every target — missing fields, unknown envs,
+duplicate `env/app` pairs — and the `.p8` files of the selected environment must exist; all
+problems are reported before anything is signed or written. A dry run also calls AWS
+(read-only), so it needs the environment's credentials. If a rotation fails part way through,
+the run **stops** rather than half-rotating the remaining targets, and prints a summary of
+what was rotated, what failed and what was not attempted.
+
+> **Never commit your filled-in config.** `apple-rotation.config.{yaml,yml,json}` is
+> gitignored; only the `*.example.*` files belong in the repo.
+
+### Interactive mode
+
+Run with no arguments to be prompted for one env + app at a time:
 
 ```bash
 node initiateAppleSecretRotation.js
@@ -123,3 +195,7 @@ Example successful run:
 - **AWS Credentials**: Use IAM roles in production environments
 - **Token Expiry**: Tokens are set to expire in 180 days - plan for regular rotation
 - **Interactive Mode**: The tool doesn't store credentials - you enter them each time for security
+- **Config Mode**: The config holds identifiers only (client/team/key IDs), never a `.p8` body or
+  a client secret. It is still gitignored - keep it out of the repo and off shared drives
+- **No Secret Logging**: Neither mode ever prints the signing key or the signed JWT; `--dry-run`
+  shows only the `iss` / `sub` / `kid` claims
