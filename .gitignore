@@ -1,3 +1,9 @@
 node_modules
 *.p8
 *.pem
+keys/
+
+# Real rotation configs - only the *.example.* files are committed
+apple-rotation.config.yaml
+apple-rotation.config.yml
+apple-rotation.config.json

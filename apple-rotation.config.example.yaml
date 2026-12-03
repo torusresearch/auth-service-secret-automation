@@ -1,0 +1,63 @@
+# Apple client secret rotation config - EXAMPLE
+#
+# Copy this to apple-rotation.config.yaml and fill it in, then run:
+#
+#   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --dry-run
+#   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml
+#
+# The real apple-rotation.config.yaml is gitignored. Never commit it.
+#
+# This file holds NO secrets: client IDs, team IDs and key IDs are identifiers, not
+# credentials. The only credential is the .p8 signing key that keyPath points at, and
+# that file must never be committed either (*.p8 is gitignored).
+#
+# Values come from the "MetaMask Seedless OAuth Config" sheet (one tab per env + app).
+# A JSON file with the same shape works too - pass it with the same --config flag.
+
+# Optional. Merged into every target; a target can override any of these.
+defaults:
+  teamId: XXXXXXXXXX
+
+# Rotate in this order: dev, then uat, then prd. Never prd first.
+# Each entry maps to one key in one secret:
+#   secret    {env}/web3-auth/auth-service-api        (region us-east-2)
+#   KMS alias alias/mmcx/{env}/auth-service-api
+#   key       {APP}_APPLE_CLIENT_SECRET
+#
+# keyPath is resolved relative to THIS file, not your shell's cwd. ~ is expanded.
+targets:
+  - env: dev
+    app: main
+    clientId: io.metamask.appleloginclient.<env>
+    keyId: XXXXXXXXXX
+    keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
+
+  - env: dev
+    app: flask
+    clientId: io.metamask.appleloginclient.flask.<env>
+    keyId: XXXXXXXXXX
+    keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
+
+  - env: uat
+    app: main
+    clientId: io.metamask.appleloginclient.<env>
+    keyId: XXXXXXXXXX
+    keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
+
+  - env: uat
+    app: flask
+    clientId: io.metamask.appleloginclient.flask.<env>
+    keyId: XXXXXXXXXX
+    keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
+
+  - env: prd
+    app: main
+    clientId: io.metamask.appleloginclient.<env>
+    keyId: XXXXXXXXXX
+    keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
+
+  - env: prd
+    app: flask
+    clientId: io.metamask.appleloginclient.flask.<env>
+    keyId: XXXXXXXXXX
+    keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
