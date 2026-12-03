@@ -4,7 +4,7 @@ This Node.js application generates Apple Sign-in client secrets (JWT tokens), en
 
 ## What it does
 
-1. **Config-driven or interactive** - Rotate every environment in one command from a YAML/JSON file, or answer prompts one value at a time
+1. **Config-driven or interactive** - Rotate one environment per run from a YAML/JSON file, or answer prompts one value at a time
 2. **Generates Apple JWT tokens** for MAIN and/or FLASK applications using their respective Apple credentials
 3. **Encrypts tokens** using AWS KMS with your specified alias
 4. **Stores encrypted tokens** in AWS Secrets Manager as key-value pairs
@@ -33,7 +33,9 @@ bash install-package.sh
 
 ### Config mode (recommended)
 
-Rotate every `{env} x {app}` pair in one command, with no prompts for individual values.
+Rotate the `{env} x {app}` pairs of **one environment** per run, with no prompts for individual
+values. Run the environments one at a time, in order: dev, then uat, then prd, using that
+environment's AWS credentials for each run. Config mode refuses to run without `--env`.
 
 **1. Create your config** — copy the example and fill in the values from the
 *MetaMask Seedless OAuth Config* sheet (one tab per env + app):
@@ -44,53 +46,57 @@ cp apple-rotation.config.example.yaml apple-rotation.config.yaml
 
 ```yaml
 defaults:
-  teamId: XXXXXXXXXX          # merged into every target; a target can override it
+  teamId: "XXXXXXXXXX"        # merged into every target; a target can override it
 
-targets:                      # rotated in order - dev, then uat, then prd
+targets:                      # all envs live in one file; each run picks one with --env
   - env: dev                  # dev | uat | prd
     app: main                 # main | flask
     clientId: io.metamask.appleloginclient.<env>
-    keyId: XXXXXXXXXX
+    keyId: "XXXXXXXXXX"
     keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
 ```
 
+Quote `teamId` and `keyId`: an unquoted all-digit value is read by YAML as a number and rejected.
 A JSON file with the same shape works too — pass it with the same `--config` flag.
 
 **2. Drop the `.p8` signing keys** (from 1Password) wherever `keyPath` points. Paths are
 resolved relative to the config file, not your shell's cwd; `~` is expanded. The default
-`./keys/` directory and all `*.p8` files are gitignored.
+`./keys/` directory and all `*.p8` files are gitignored. You only need the key files of the
+environment you are rotating in that run.
 
-**3. Dry run first**, then rotate:
+**3. Rotate one environment at a time**, in order dev, then uat, then prd. For each one, set
+that environment's AWS credentials, dry run, then rotate:
 
 ```bash
-node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --dry-run
-node initiateAppleSecretRotation.js --config apple-rotation.config.yaml
+node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev --dry-run
+node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev
+
+# then switch AWS credentials and repeat for uat, then prd
 ```
 
 | Flag | Effect |
 |---|---|
-| `-c, --config <file>` | YAML or JSON config listing the targets to rotate |
-| `--env <env>` | Only rotate targets for this environment (`dev`, `uat`, `prd`) |
+| `-c, --config <file>` | YAML or JSON config listing the targets |
+| `--env <env>` | **Required in config mode.** The environment to rotate (`dev`, `uat`, `prd`) |
 | `--app <app>` | Only rotate targets for this app (`main`, `flask`) |
-| `--dry-run` | Sign and inspect the JWTs; encrypt and write nothing |
+| `--dry-run` | Sign and inspect the JWTs and check read access to the KMS alias and secret (`kms:DescribeKey`, `secretsmanager:DescribeSecret`); encrypt and write nothing |
 | `-y, --yes` | Skip the confirmation prompt (unattended runs) |
 | `-h, --help` | Show usage |
 
 ```bash
-# just dev, both apps
-node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev
-
 # a single pair
 node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env prd --app flask
 
-# shorthand for the default config file
-npm run rotate:apple
+# shorthand for the default config file; --env is still required
+npm run rotate:apple -- --env dev
 ```
 
-The whole config is validated up front — missing fields, unknown envs, duplicate
-`env/app` pairs and missing key files are all reported before anything is signed or
-written. If a rotation fails part way through, the run **stops** rather than half-rotating
-the remaining environments, and prints a summary of what did and didn't change.
+The config structure is validated up front for every target — missing fields, unknown envs,
+duplicate `env/app` pairs — and the `.p8` files of the selected environment must exist; all
+problems are reported before anything is signed or written. A dry run also calls AWS
+(read-only), so it needs the environment's credentials. If a rotation fails part way through,
+the run **stops** rather than half-rotating the remaining targets, and prints a summary of
+what was rotated, what failed and what was not attempted.
 
 > **Never commit your filled-in config.** `apple-rotation.config.{yaml,yml,json}` is
 > gitignored; only the `*.example.*` files belong in the repo.

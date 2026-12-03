@@ -3,7 +3,13 @@ const path = require('path');
 const jwt = require('jsonwebtoken');
 const yaml = require('js-yaml');
 const { input, select, confirm } = require('@inquirer/prompts');
-const { updateSecretValue, encryptWithKMS, listSecretVersions } = require('./secretManager');
+const {
+  updateSecretValue,
+  encryptWithKMS,
+  listSecretVersions,
+  verifyKmsAlias,
+  verifySecretAccess,
+} = require('./secretManager');
 
 const ENVIRONMENTS = ['dev', 'uat', 'prd'];
 const APPS = ['main', 'flask'];
@@ -15,19 +21,23 @@ function showUsage() {
 🍎 Apple Client Secret Rotation Tool
 
 Usage:
-  node initiateAppleSecretRotation.js                         Interactive mode (one env + app)
-  node initiateAppleSecretRotation.js --config <file>         Config mode (rotate everything in the file)
+  node initiateAppleSecretRotation.js                                  Interactive mode (one env + app)
+  node initiateAppleSecretRotation.js --config <file> --env <env>      Config mode (one environment per run)
 
 Options:
-  -c, --config <file>   YAML or JSON config file listing the targets to rotate
-      --env <env>       Only rotate targets for this environment (${ENVIRONMENTS.join(' | ')})
+  -c, --config <file>   YAML or JSON config file listing the targets
+      --env <env>       Environment to rotate, required in config mode (${ENVIRONMENTS.join(' | ')})
       --app <app>       Only rotate targets for this app (${APPS.join(' | ')})
-      --dry-run         Sign and inspect the JWTs, but do not encrypt or write anything
+      --dry-run         Sign and inspect the JWTs and check read access to the KMS alias and
+                        secret, but do not encrypt or write anything
   -y, --yes             Skip the confirmation prompt (for unattended runs)
   -h, --help            Show this help
 
+Rotate one environment at a time, in order: dev, then uat, then prd. Use that
+environment's AWS credentials, and dry-run before each real run.
+
 Examples:
-  node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --dry-run
+  node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev --dry-run
   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev
   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env prd --app flask
 
@@ -41,12 +51,19 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if ((arg === '--config' || arg === '-c') && i + 1 < argv.length) {
-      options.configPath = argv[++i];
-    } else if (arg === '--env' && i + 1 < argv.length) {
-      options.env = argv[++i];
-    } else if (arg === '--app' && i + 1 < argv.length) {
-      options.app = argv[++i];
+    const takeValue = () => {
+      if (i + 1 >= argv.length) {
+        throw new Error(`Missing value for ${arg}`);
+      }
+      return argv[++i].trim();
+    };
+
+    if (arg === '--config' || arg === '-c') {
+      options.configPath = takeValue();
+    } else if (arg === '--env') {
+      options.env = takeValue();
+    } else if (arg === '--app') {
+      options.app = takeValue();
     } else if (arg === '--dry-run') {
       options.dryRun = true;
     } else if (arg === '--yes' || arg === '-y') {
@@ -66,6 +83,11 @@ function parseArgs(argv) {
   }
   if (!options.configPath && (options.env || options.app || options.dryRun || options.yes)) {
     throw new Error('--env, --app, --dry-run and --yes only apply with --config');
+  }
+  if (options.configPath && !options.env && !options.help) {
+    throw new Error(
+      `Config mode rotates one environment per run: pass --env <${ENVIRONMENTS.join('|')}> (dev, then uat, then prd)`
+    );
   }
 
   return options;
@@ -106,9 +128,17 @@ function resolveTargets(config, configDir) {
 
     const resolved = { ...defaults, ...target };
 
+    // Trim every field like interactive mode does, so stray whitespace (quoted YAML values,
+    // JSON configs) never ends up in the signed JWT claims or in the env/app match
+    for (const field of REQUIRED_FIELDS) {
+      if (typeof resolved[field] === 'string') {
+        resolved[field] = resolved[field].trim();
+      }
+    }
+
     // Key paths are written relative to the config file, not the shell's cwd
-    if (typeof resolved.keyPath === 'string' && resolved.keyPath.trim() !== '') {
-      const keyPath = resolved.keyPath.trim().replace(/^~(?=$|\/)/, require('os').homedir());
+    if (typeof resolved.keyPath === 'string' && resolved.keyPath !== '') {
+      const keyPath = resolved.keyPath.replace(/^~(?=$|\/)/, require('os').homedir());
       resolved.keyPath = path.resolve(configDir, keyPath);
     }
 
@@ -116,7 +146,15 @@ function resolveTargets(config, configDir) {
   });
 }
 
-function validateTargets(targets) {
+function matchesFilter(target, options) {
+  return (!options.env || target.env === options.env) &&
+    (!options.app || target.app === options.app);
+}
+
+// Config structure (fields, env/app values, duplicates) is checked for every target, so a typo
+// in another environment is never silently skipped. Key files are only required to exist for the
+// targets this run will actually rotate.
+function validateTargets(targets, options) {
   const errors = [];
   const seen = new Map();
 
@@ -136,7 +174,7 @@ function validateTargets(targets) {
     if (target.app && !APPS.includes(target.app)) {
       errors.push(`${label}: invalid app '${target.app}', expected one of: ${APPS.join(', ')}`);
     }
-    if (target.keyPath && !fs.existsSync(target.keyPath)) {
+    if (target.keyPath && matchesFilter(target, options) && !fs.existsSync(target.keyPath)) {
       errors.push(`${label}: key file does not exist: ${target.keyPath}`);
     }
 
@@ -154,10 +192,7 @@ function validateTargets(targets) {
 }
 
 function filterTargets(targets, options) {
-  const filtered = targets.filter(target =>
-    (!options.env || target.env === options.env) &&
-    (!options.app || target.app === options.app)
-  );
+  const filtered = targets.filter(target => matchesFilter(target, options));
 
   if (filtered.length === 0) {
     const scope = [options.env && `env=${options.env}`, options.app && `app=${options.app}`].filter(Boolean).join(', ');
@@ -314,6 +349,16 @@ function printTargetTable(targets) {
   }
 }
 
+// Called after the secret is already written, so listing versions is informational only.
+// A failure here must not turn a completed rotation into a failed one.
+async function listSecretVersionsBestEffort(secretName) {
+  try {
+    await listSecretVersions(secretName);
+  } catch (error) {
+    console.warn(`⚠️  Warning: ${secretName} was updated, but listing its versions failed: ${error.message}`);
+  }
+}
+
 async function rotateOne(target, options) {
   const { env, app } = target;
   console.log(`\n${'='.repeat(85)}`);
@@ -330,6 +375,12 @@ async function rotateOne(target, options) {
     console.log(`🔍 Dry run - claims: iss=${decoded.payload.iss} sub=${decoded.payload.sub} kid=${decoded.header.kid}`);
     console.log(`🔍 Dry run - would encrypt with ${kmsAlias}`);
     console.log(`🔍 Dry run - would update ${secretKey} in ${secretName}`);
+
+    // Read-only pre-flight, so expired credentials, the wrong account or missing access
+    // surface now instead of in the middle of a real rotation
+    await verifyKmsAlias(kmsAlias);
+    await verifySecretAccess(secretName);
+    console.log('✅ Dry run - KMS alias and secret are reachable with the current AWS credentials');
     console.log('⏭️  Dry run - nothing written');
     return { env, app, secretName, secretKey, kmsAlias, expiresAt, status: 'dry-run' };
   }
@@ -339,7 +390,8 @@ async function rotateOne(target, options) {
   console.log('✅ Token encrypted successfully');
 
   const response = await updateSecretValue(secretName, secretKey, encryptedToken);
-  await listSecretVersions(secretName);
+
+  await listSecretVersionsBestEffort(secretName);
 
   return { env, app, secretName, secretKey, kmsAlias, expiresAt, versionId: response.VersionId, status: 'rotated' };
 }
@@ -347,7 +399,7 @@ async function rotateOne(target, options) {
 async function runFromConfig(options) {
   const { config, configDir } = loadConfig(options.configPath);
   const allTargets = resolveTargets(config, configDir);
-  validateTargets(allTargets);
+  validateTargets(allTargets, options);
   const targets = filterTargets(allTargets, options);
 
   console.log('🍎 Apple Client Secret Rotation Tool\n');
@@ -368,12 +420,15 @@ async function runFromConfig(options) {
   }
 
   const results = [];
-  for (const target of targets) {
+  for (const [index, target] of targets.entries()) {
     try {
       results.push(await rotateOne(target, options));
     } catch (error) {
-      // Stop rather than half-rotate the remaining environments
+      // Stop rather than half-rotate the remaining targets, and list what was left untouched
       results.push({ env: target.env, app: target.app, status: 'failed', error: error.message });
+      for (const skipped of targets.slice(index + 1)) {
+        results.push({ env: skipped.env, app: skipped.app, status: 'not attempted' });
+      }
       printResults(results);
       throw new Error(`Rotation failed for ${target.env}/${target.app}: ${error.message}`);
     }
@@ -387,15 +442,20 @@ function printResults(results) {
   console.log(`\n${'='.repeat(85)}`);
   console.log('📋 Rotation summary');
   console.log('='.repeat(85));
-  console.log('Env'.padEnd(5) + ' | ' + 'App'.padEnd(6) + ' | ' + 'Status'.padEnd(8) + ' | Detail');
+  console.log('Env'.padEnd(5) + ' | ' + 'App'.padEnd(6) + ' | ' + 'Status'.padEnd(13) + ' | Detail');
   console.log('-'.repeat(85));
 
   for (const result of results) {
-    const detail = result.status === 'failed'
-      ? result.error
-      : `${result.secretKey} expires ${new Date(result.expiresAt * 1000).toISOString().slice(0, 10)}` +
+    let detail;
+    if (result.status === 'failed') {
+      detail = result.error;
+    } else if (result.status === 'not attempted') {
+      detail = 'skipped after an earlier failure, nothing changed';
+    } else {
+      detail = `${result.secretKey} expires ${new Date(result.expiresAt * 1000).toISOString().slice(0, 10)}` +
         (result.versionId ? ` (version ${result.versionId})` : '');
-    console.log(`${result.env.padEnd(5)} | ${result.app.padEnd(6)} | ${result.status.padEnd(8)} | ${detail}`);
+    }
+    console.log(`${result.env.padEnd(5)} | ${result.app.padEnd(6)} | ${result.status.padEnd(13)} | ${detail}`);
   }
 }
 
@@ -419,7 +479,7 @@ async function main() {
 
   const { encryptedToken, secretName, secretKey } = generated;
   await updateSecretValue(secretName, secretKey, encryptedToken);
-  await listSecretVersions(secretName);
+  await listSecretVersionsBestEffort(secretName);
 
   return generated;
 }

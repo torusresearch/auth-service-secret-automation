@@ -2,8 +2,11 @@
 #
 # Copy this to apple-rotation.config.yaml and fill it in, then run:
 #
-#   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --dry-run
-#   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml
+#   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev --dry-run
+#   node initiateAppleSecretRotation.js --config apple-rotation.config.yaml --env dev
+#
+# --env is required: one environment per run, in order dev, then uat, then prd, each with
+# that environment's AWS credentials.
 #
 # The real apple-rotation.config.yaml is gitignored. Never commit it.
 #
@@ -14,11 +17,15 @@
 # Values come from the "MetaMask Seedless OAuth Config" sheet (one tab per env + app).
 # A JSON file with the same shape works too - pass it with the same --config flag.
 
+# Keep teamId and keyId in quotes: an unquoted all-digit value is read by YAML as a number
+# and rejected.
+
 # Optional. Merged into every target; a target can override any of these.
 defaults:
-  teamId: XXXXXXXXXX
+  teamId: "XXXXXXXXXX"
 
-# Rotate in this order: dev, then uat, then prd. Never prd first.
+# All environments live in this one file. Each run rotates only the targets of the env
+# given with --env. Rotate in this order: dev, then uat, then prd. Never prd first.
 # Each entry maps to one key in one secret:
 #   secret    {env}/web3-auth/auth-service-api        (region us-east-2)
 #   KMS alias alias/mmcx/{env}/auth-service-api
@@ -29,35 +36,35 @@ targets:
   - env: dev
     app: main
     clientId: io.metamask.appleloginclient.<env>
-    keyId: XXXXXXXXXX
+    keyId: "XXXXXXXXXX"
     keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
 
   - env: dev
     app: flask
     clientId: io.metamask.appleloginclient.flask.<env>
-    keyId: XXXXXXXXXX
+    keyId: "XXXXXXXXXX"
     keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
 
   - env: uat
     app: main
     clientId: io.metamask.appleloginclient.<env>
-    keyId: XXXXXXXXXX
+    keyId: "XXXXXXXXXX"
     keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
 
   - env: uat
     app: flask
     clientId: io.metamask.appleloginclient.flask.<env>
-    keyId: XXXXXXXXXX
+    keyId: "XXXXXXXXXX"
     keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
 
   - env: prd
     app: main
     clientId: io.metamask.appleloginclient.<env>
-    keyId: XXXXXXXXXX
+    keyId: "XXXXXXXXXX"
     keyPath: ./keys/AuthKey_XXXXXXXXXX.p8
 
   - env: prd
     app: flask
     clientId: io.metamask.appleloginclient.flask.<env>
-    keyId: XXXXXXXXXX
+    keyId: "XXXXXXXXXX"
     keyPath: ./keys/AuthKey_XXXXXXXXXX.p8

@@ -1,6 +1,6 @@
 const { SecretsManagerClient, PutSecretValueCommand, GetSecretValueCommand, DescribeSecretCommand, UpdateSecretVersionStageCommand } = require('@aws-sdk/client-secrets-manager');
 const secretsManagerClient = new SecretsManagerClient({ region: 'us-east-2' });
-const { KMSClient, EncryptCommand } = require('@aws-sdk/client-kms');
+const { KMSClient, EncryptCommand, DescribeKeyCommand } = require('@aws-sdk/client-kms');
 
 
 const kmsClient = new KMSClient({ region: 'us-east-2' });
@@ -16,6 +16,28 @@ async function encryptWithKMS(plaintext, keyAlias) {
     return Buffer.from(response.CiphertextBlob).toString('base64');
   } catch (error) {
     throw new Error(`KMS encryption failed: ${error.message}`);
+  }
+}
+
+// Read-only: confirms the alias resolves to an enabled key these credentials can describe.
+async function verifyKmsAlias(keyAlias) {
+  try {
+    const response = await kmsClient.send(new DescribeKeyCommand({ KeyId: keyAlias }));
+    const state = response.KeyMetadata && response.KeyMetadata.KeyState;
+    if (state !== 'Enabled') {
+      throw new Error(`key state is ${state}, expected Enabled`);
+    }
+  } catch (error) {
+    throw new Error(`KMS check failed for ${keyAlias}: ${error.message}`);
+  }
+}
+
+// Read-only: confirms the secret exists and these credentials can describe it.
+async function verifySecretAccess(secretName) {
+  try {
+    await secretsManagerClient.send(new DescribeSecretCommand({ SecretId: secretName }));
+  } catch (error) {
+    throw new Error(`Secret check failed for ${secretName}: ${error.message}`);
   }
 }
 
@@ -160,5 +182,7 @@ async function getCurrentSecretValues(secretName) {
     getCurrentSecretValues,
     updateSecretValue,
     encryptWithKMS,
-    listSecretVersions
+    listSecretVersions,
+    verifyKmsAlias,
+    verifySecretAccess
   }
